@@ -1,0 +1,122 @@
+name: CI – Test Suite & Notify
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Run Automated Test Suite
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        node-version: [18.x]
+
+    steps:
+      # ── 1. Checkout code ────────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. Set up Node.js ───────────────────────────────────────────────────
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+
+      # ── 3. Install dependencies ─────────────────────────────────────────────
+      - name: Install dependencies
+        run: npm ci
+
+      # ── 4. Run unit tests with coverage ────────────────────────────────────
+      - name: Run unit tests (with coverage)
+        id: unit_tests
+        run: npm run test:cov
+        continue-on-error: true   # capture result even on failure
+
+      # ── 5. Run e2e tests ────────────────────────────────────────────────────
+      - name: Run e2e tests
+        id: e2e_tests
+        run: npm run test:e2e
+        continue-on-error: true
+
+      # ── 6. Upload coverage report ───────────────────────────────────────────
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 14
+
+      # ── 7. Determine overall result ─────────────────────────────────────────
+      - name: Determine overall test result
+        id: result
+        run: |
+          if [[ "${{ steps.unit_tests.outcome }}" == "success" && "${{ steps.e2e_tests.outcome }}" == "success" ]]; then
+            echo "status=SUCCESS ✅" >> $GITHUB_OUTPUT
+            echo "emoji=✅" >> $GITHUB_OUTPUT
+          else
+            echo "status=FAILED ❌" >> $GITHUB_OUTPUT
+            echo "emoji=❌" >> $GITHUB_OUTPUT
+          fi
+
+      # ── 8. Send email notification to committer + external ──────────────────
+      - name: Send email notification
+        if: always()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          secure: false
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+
+          # Committer email (from git metadata) + fixed external recipient
+          to: ${{ github.event.pusher.email }}, srengty@gmail.com
+
+          from: "Social Media API CI <${{ secrets.MAIL_USERNAME }}>"
+
+          subject: >
+            ${{ steps.result.outputs.emoji }} CI [${{ steps.result.outputs.status }}]
+            – social-media-api @ ${{ github.ref_name }}
+            (#${{ github.run_number }})
+
+          body: |
+            ═══════════════════════════════════════════════════
+            Social Media API — Automated Test Report
+            ═══════════════════════════════════════════════════
+
+            Overall Result : ${{ steps.result.outputs.status }}
+            Branch         : ${{ github.ref_name }}
+            Commit         : ${{ github.sha }}
+            Commit message : ${{ github.event.head_commit.message }}
+            Committer      : ${{ github.event.pusher.name }} <${{ github.event.pusher.email }}>
+            Run number     : #${{ github.run_number }}
+            Triggered at   : ${{ github.event.head_commit.timestamp }}
+
+            ───────────────────────────────────────────────────
+            Test Results
+            ───────────────────────────────────────────────────
+            Unit Tests (with coverage) : ${{ steps.unit_tests.outcome }}
+            E2E  Tests                 : ${{ steps.e2e_tests.outcome }}
+
+            ───────────────────────────────────────────────────
+            Links
+            ───────────────────────────────────────────────────
+            GitHub Actions run  : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Coverage artifact   : Available in the Actions run above (coverage-report)
+            Repository          : ${{ github.server_url }}/${{ github.repository }}
+
+            ═══════════════════════════════════════════════════
+            This is an automated message — do not reply.
+            ═══════════════════════════════════════════════════
+
+      # ── 9. Fail the job if tests actually failed ────────────────────────────
+      - name: Fail job if tests failed
+        if: steps.unit_tests.outcome == 'failure' || steps.e2e_tests.outcome == 'failure'
+        run: |
+          echo "❌ One or more test suites failed."
+          exit 1
